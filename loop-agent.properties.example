@@ -1,0 +1,11 @@
+# Loop Agent 本地开发配置
+# 复制此文件为 loop-agent.properties 并填入你的 API Key
+# loop-agent.properties 已在 .gitignore 中，不会提交到 Git
+
+# API 配置（必填）
+api.key=your-api-key-here
+api.url=https://api.openai.com/v1/chat/completions
+model.name=gpt-4o
+
+# 可选
+# model.temperature=0.1

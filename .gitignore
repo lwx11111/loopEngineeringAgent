@@ -1,0 +1,16 @@
+# Compiled
+target/
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# OS
+.DS_Store
+
+# Sensitive — 本地开发配置，不提交
+loop-agent.properties
+
+# Runtime state
+/loop-state/
