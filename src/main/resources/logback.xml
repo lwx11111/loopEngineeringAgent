@@ -5,7 +5,7 @@
         </encoder>
     </appender>
 
-    <logger name="com.simple.agent" level="INFO"/>
+    <logger name="com.harness.agent" level="INFO"/>
 
     <root level="WARN">
         <appender-ref ref="CONSOLE"/>

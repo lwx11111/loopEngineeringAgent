@@ -17,37 +17,73 @@ LoopAgent implements the **Five Primitives + Memory** from Loop Engineering:
 |---|---|---|
 | **Automations / Scheduling** | `LoopScheduler` | Cron-based scheduling, manual trigger, delayed execution |
 | **Worktrees** | `WorktreeManager` | Git worktree isolation for safe parallel execution |
-| **Skills** | `SimpleSkill` / `SimpleSkillBox` | Persistent project knowledge (SKILL.md + scripts + tools) |
-| **Plugins & Connectors (MCP)** | `SimpleMcpClient` / `McpToolBridge` | Connect to external tools via MCP protocol |
+| **Skills** | `Skill` / `SkillBox` | Persistent project knowledge (SKILL.md + scripts + tools) |
+| **Plugins & Connectors (MCP)** | `McpClient` / `McpToolBridge` | Connect to external tools via MCP protocol |
 | **Sub-agents (Maker/Checker)** | `SubAgent` | Implementer/Verifier split for reliable loops |
-| **+ Memory / State** | `LoopState` / `CompactionMemory` / `FileBasedLongTermMemory` | Durable state across sessions (STATE.md + MEMORY.md) |
+| **+ Memory / State** | `LoopState` / `CompactionMemory` / `WorkspaceManager` | Durable state across sessions (STATE.md + MEMORY.md) |
 
 ## Architecture
 
+代码按职责清晰分包，ReAct 核心与 Loop Engine 分离：
+
 ```
 loopAgent/
-├── com.simple.agent              (ReAct Agent Layer)
-│   ├── SimpleReActAgent          — ReAct loop: Reasoning → Acting → Iteration
-│   ├── SimpleChatModel           — LLM API client (OpenAI-compatible)
-│   ├── message/                  — Message, ContentBlock, Role
-│   ├── event/                    — AgentEvent (9 types, Reactor Flux)
-│   ├── memory/                   — Memory, WindowMemory, SummaryMemory,
-│   │                               CompactionMemory, FileBasedLongTermMemory
-│   ├── skill/                    — SimpleSkill, SimpleSkillBox
-│   ├── mcp/                      — SimpleMcpClient, McpToolBridge
-│   ├── model/                    — OpenAIModel, ModelConfig
-│   └── tool/                     — ReadFileTool, WriteFileTool, ShellCommandTool,
-│                                   MemorySearchTool, MemoryGetTool
+├── com.harness.agent                   (根包：模型 + 入口)
+│   ├── HarnessChatModel                — LLM API 客户端（OpenAI 兼容）
+│   ├── LoopEngineDemo                  — Loop Engine 演示
+│   └── SkillExecutionDemo              — 技能执行演示
 │
-└── com.simple.agent.loop        (Loop Engine Layer)
-    ├── LoopEngine                — Core engine, orchestrates all primitives
-    ├── LoopPattern               — Pattern definitions (daily-triage, pr-babysitter, etc.)
-    ├── LoopState                 — Structured state management (STATE.md)
-    ├── LoopBudget                — Token budget control (per-run, daily cap, early exit)
-    ├── SubAgent                  — Maker/Checker sub-agent orchestration
-    ├── WorktreeManager           — Git worktree isolation
-    ├── HumanGate                 — Human gate (denylist/allowlist, approval)
-    └── LoopScheduler             — Scheduling (fixed-rate, delayed, manual)
+├── com.harness.agent.react             (ReAct 核心层)
+│   └── HarnessReActAgent               — ReAct 循环：Reasoning → Acting → Iteration
+│                                          含溢出兜底 + 工具结果卸载钩子
+│
+├── com.harness.agent.loop              (Loop Engine 层)
+│   ├── LoopEngine                       — 核心引擎，编排所有原语
+│   ├── LoopPattern                      — 模式定义（daily-triage, pr-babysitter, ...）
+│   ├── LoopState                        — 结构化状态管理（STATE.md）
+│   ├── LoopBudget                       — Token 预算控制
+│   ├── SubAgent                         — Maker/Checker 子 agent 编排
+│   ├── WorktreeManager                  — Git worktree 隔离
+│   ├── HumanGate                        — 人工门禁
+│   └── LoopScheduler                    — 调度（fixed-rate, delayed, manual）
+│
+├── com.harness.agent.memory             (记忆 + 压缩层)
+│   ├── Memory                           — 记忆接口
+│   ├── InMemoryMemory                   — 简单内存实现
+│   ├── WindowMemory                     — 滑动窗口
+│   ├── SummaryMemory                    — 摘要记忆
+│   ├── CompactionMemory                 — 摘要压缩（对标 agentscope-java）
+│   ├── CompactionConfig                 — 压缩配置（双触发线 + truncateArgs）
+│   ├── ToolResultEvictionConfig         — 工具结果卸载配置
+│   └── MemoryMaintenance                — 后台维护（归档/清理/合并）
+│
+├── com.harness.agent.workspace          (工作区管理)
+│   └── WorkspaceManager                 — AGENTS.md + MEMORY.md + memory/*.md
+│                                          + offload/ + archive/ 维护
+│
+├── com.harness.agent.message            (消息系统)
+│   ├── Message / ContentBlock / Role
+│
+├── com.harness.agent.event              (事件系统，Reactor Flux)
+│   └── AgentEvent                       — 9 种事件类型
+│
+├── com.harness.agent.skill              (技能系统)
+│   ├── Skill / SkillBox
+│
+├── com.harness.agent.mcp                (MCP 协议)
+│   ├── McpClient / McpToolBridge
+│
+├── com.harness.agent.model              (模型工厂 + 配置)
+│   ├── OpenAIModel / ModelConfig
+│
+├── com.harness.agent.tool               (内置工具)
+│   ├── ReadFileTool / WriteFileTool / ShellCommandTool
+│   └── MemorySearchTool / MemoryGetTool
+│
+└── com.harness.agent.demo               (演示 + CLI)
+    ├── ChatCli                          — 交互式 CLI（可见模型入参/出参 JSON）
+    ├── HarnessReActAgentDemo            — ReAct + Memory 演示
+    ├── McpSkillDemo / WorkspaceDemo
 ```
 
 ## Quick Start
@@ -95,29 +131,56 @@ mvn compile
 
 ```bash
 # ReAct Agent + Memory demos
-mvn exec:java -Dexec.mainClass="com.simple.agent.demo.SimpleReActAgentDemo" -Dexec.args="2"
+mvn exec:java -Dexec.mainClass="com.harness.agent.demo.HarnessReActAgentDemo" -Dexec.args="2"
 
 # MCP + Skill demos
-mvn exec:java -Dexec.mainClass="com.simple.agent.demo.McpSkillDemo" -Dexec.args="4"
+mvn exec:java -Dexec.mainClass="com.harness.agent.demo.McpSkillDemo" -Dexec.args="4"
 
 # Skill execution (Python scripts)
-mvn exec:java -Dexec.mainClass="com.simple.agent.SkillExecutionDemo" -Dexec.args="1"
+mvn exec:java -Dexec.mainClass="com.harness.agent.SkillExecutionDemo" -Dexec.args="1"
 
 # Loop Engine demos
-mvn exec:java -Dexec.mainClass="com.simple.agent.LoopEngineDemo" -Dexec.args="1"
+mvn exec:java -Dexec.mainClass="com.harness.agent.LoopEngineDemo" -Dexec.args="1"
 ```
+
+### 5. Interactive CLI (Chat with the Agent)
+
+```bash
+# 默认（无工作区，无压缩记忆）
+mvn exec:java -Dexec.mainClass="com.harness.agent.demo.ChatCli"
+
+# 启用工作区 + 压缩记忆（推荐，可观察记忆/压缩效果）
+mvn exec:java -Dexec.mainClass="com.harness.agent.demo.ChatCli" -Dcli.workspace=true
+
+# 自定义工作区路径 + 关闭 JSON 打印
+mvn exec:java -Dexec.mainClass="com.harness.agent.demo.ChatCli" \
+    -Dcli.workspace=true -Dcli.workspacePath=/tmp/my-ws -Dcli.json=false
+```
+
+CLI 内置命令：
+- `/exit` `/quit` — 退出
+- `/clear` — 清空上下文
+- `/memory` — 打印 MEMORY.md
+- `/context` — 打印上下文状态（消息数、摘要、压缩配置）
+- `/json on|off` — 开关 JSON 打印
+
+每轮对话会打印：
+- **请求 JSON**：即将发给 LLM 的 messages + tools（在 ReasoningStart 后）
+- **响应 JSON**：LLM 返回的 assistant 消息（在 ReasoningEnd 后）
+- **工具调用**：每次工具执行的入参和结果预览
+- **流式文本**：模型实时输出的文本增量
 
 ## Usage Examples
 
 ### ReAct Agent with Tools
 
 ```java
-SimpleChatModel model = new ModelConfig().createModel();
+HarnessChatModel model = new ModelConfig().createModel();
 
-SimpleReActAgent agent = SimpleReActAgent.builder()
+HarnessReActAgent agent = HarnessReActAgent.builder()
         .model(model)
         .systemPrompt("You are a helpful assistant.")
-        .maxIters(10)
+        .maxIters(15)
         .tool(new ReadFileTool())
         .tool(new WriteFileTool())
         .build();
@@ -125,10 +188,42 @@ SimpleReActAgent agent = SimpleReActAgent.builder()
 String result = agent.run("Read /tmp/hello.txt and summarize it");
 ```
 
+### ReAct Agent with Workspace + Compaction Memory
+
+```java
+HarnessChatModel model = new ModelConfig().createModel();
+WorkspaceManager workspace = new WorkspaceManager(".loopAgent/workspace");
+
+// 自定义压缩配置（对标 agentscope-java CompactionConfig）
+CompactionConfig config = CompactionConfig.builder()
+        .triggerMessages(50)        // 50 条触发
+        .triggerTokens(80_000)      // 或 80K tokens 触发
+        .keepMessages(20)          // 保留最近 20 条
+        .flushBeforeCompact(true)  // 压缩前 flush 重要事实到每日账本
+        .offloadBeforeCompact(true) // 压缩前保存原始消息到 offload/
+        .truncateArgs(CompactionConfig.TruncateArgsConfig.builder()
+                .triggerMessages(25)
+                .maxArgLength(2_000)
+                .build())
+        .build();
+
+CompactionMemory memory = new CompactionMemory(model, config, workspace,
+        ToolResultEvictionConfig.defaults());
+
+HarnessReActAgent agent = HarnessReActAgent.builder()
+        .model(model)
+        .memory(memory)
+        .workspace(workspace)            // 自动注入 AGENTS.md + MEMORY.md
+        .maxIters(15)
+        .tool(new MemorySearchTool(workspace))
+        .tool(new MemoryGetTool(workspace))
+        .build();
+```
+
 ### Loop Engine — Daily Triage
 
 ```java
-SimpleChatModel model = new ModelConfig().createModel();
+HarnessChatModel model = new ModelConfig().createModel();
 
 LoopEngine engine = LoopEngine.builder()
         .model(model)
@@ -138,22 +233,15 @@ LoopEngine engine = LoopEngine.builder()
         .tools(List.of(new ShellCommandTool()))
         .build();
 
-// Run once
 LoopEngine.LoopResult result = engine.run("Scan project for issues");
-
-// Schedule daily
 engine.scheduleAtFixedRate(Duration.ofDays(1));
 ```
 
 ### Maker/Checker Sub-Agents
 
 ```java
-SimpleChatModel model = new ModelConfig().createModel();
-
-SubAgent maker = SubAgent.maker(model, null,
-        List.of(new ShellCommandTool()), 5);
-SubAgent checker = SubAgent.checker(model, null,
-        List.of(new ShellCommandTool()), 5);
+SubAgent maker = SubAgent.maker(model, null, List.of(new ShellCommandTool()), 5);
+SubAgent checker = SubAgent.checker(model, null, List.of(new ShellCommandTool()), 5);
 
 SubAgent.MakerCheckerResult result =
         SubAgent.executeMakerChecker(maker, checker, "Fix the CSS bug", 2);
@@ -162,96 +250,40 @@ SubAgent.MakerCheckerResult result =
 ### MCP Tool Integration
 
 ```java
-SimpleMcpClient mcpClient = new SimpleMcpClient("filesystem", "http://localhost:3000/sse");
+McpClient mcpClient = new McpClient("filesystem", "http://localhost:3000/sse");
 mcpClient.initialize();
 
-// Adapt MCP tools as SimpleTool
-List<SimpleTool> mcpTools = McpToolBridge.registerAll(mcpClient);
+List<Tool> mcpTools = McpToolBridge.registerAll(mcpClient);
 
-SimpleReActAgent agent = SimpleReActAgent.builder()
+HarnessReActAgent agent = HarnessReActAgent.builder()
         .model(model)
         .maxIters(8)
-        .parallelToolExecution(false)  // MCP tools: concurrencySafe=false
+        .parallelToolExecution(false)
         .build();
 
-for (SimpleTool tool : mcpTools) agent.addTool(tool);
+for (Tool tool : mcpTools) agent.addTool(tool);
 ```
 
-### Skill with Python Scripts
+### Background Memory Maintenance
 
 ```java
-SimpleSkill dataSkill = SimpleSkill.builder()
-        .name("data_analyzer")
-        .description("Data analysis skill with Python scripts")
-        .skillContent("Use execute_shell_command to run Python scripts...")
-        .addResource("scripts/analyze.py", pythonScript)
-        .addTool(new ShellCommandTool())
-        .build();
+// 一次性运行维护（归档 90 天前的账本 + 清理 30 天前的 offload + 合并账本）
+MemoryMaintenance.runOnce(workspace, model);
 
-SimpleSkillBox skillBox = new SimpleSkillBox();
-skillBox.setWorkDir("/tmp/loop-skills");
-skillBox.registerSkill(dataSkill);
-
-SimpleReActAgent agent = SimpleReActAgent.builder()
-        .model(model)
-        .skillBox(skillBox)
-        .tool(skillBox.createLoadSkillTool())
-        .tool(skillBox.createReadSkillResourceTool())
-        .build();
-```
-
-### Memory — Two-Layer Model
-
-```
-Conversation → [Compaction triggers] → flush(facts) → memory/YYYY-MM-DD.md (Layer 1)
-                                                    ↓ [consolidate]
-                                              MEMORY.md (Layer 2)
-                                                    ↓ [auto-inject system prompt]
-                                              Model Context
-```
-
-```java
-FileBasedLongTermMemory longTermMemory = new FileBasedLongTermMemory("/tmp/loop-memory");
-
-CompactionMemory memory = new CompactionMemory(
-        model, 8, 4, longTermMemory,
-        true,   // flushBeforeCompact
-        false); // offloadBeforeCompact
-
-SimpleReActAgent agent = SimpleReActAgent.builder()
-        .model(model)
-        .memory(memory)
-        .tool(new MemorySearchTool(longTermMemory))
-        .tool(new MemoryGetTool(longTermMemory))
-        .build();
+// 启动定时维护（每天一次）
+MemoryMaintenance maintenance = new MemoryMaintenance(workspace, model);
+maintenance.startScheduled(24, TimeUnit.HOURS);
+// ... 用完
+maintenance.stop();
 ```
 
 ### Supported Models
 
 ```java
-ModelConfig config = new ModelConfig();
-
-// OpenAI
-SimpleChatModel model = OpenAIModel.gpt4o(apiKey);
-SimpleChatModel model = OpenAIModel.gpt4oMini(apiKey);
-
-// DeepSeek
-SimpleChatModel model = OpenAIModel.deepseek(apiKey);
-
-// Moonshot (月之暗面)
-SimpleChatModel model = OpenAIModel.moonshot(apiKey);
-
-// GLM (智谱)
-SimpleChatModel model = OpenAIModel.glm4(apiKey);
-
-// Qwen (阿里)
-SimpleChatModel model = OpenAIModel.qwenPlus(apiKey);
-
-// Azure OpenAI
-SimpleChatModel model = OpenAIModel.azure("resource", "deployment", apiKey, "2024-02-01");
-
-// Any OpenAI-compatible API
-SimpleChatModel model = OpenAIModel.custom(apiUrl, modelName, apiKey);
+// OpenAI / DeepSeek / Moonshot / GLM / Qwen / Azure / Any OpenAI-compatible
+HarnessChatModel model = OpenAIModel.gpt4o(apiKey);
+HarnessChatModel model = OpenAIModel.deepseek(apiKey);
+HarnessChatModel model = OpenAIModel.custom(apiUrl, modelName, apiKey);
 ```
 
 ## Loop Patterns
@@ -270,6 +302,208 @@ Built-in patterns following Loop Engineering reference:
 - **L2 Assisted** — Fixes in isolated worktree, human approval required
 - **L3 Unattended** — Low-risk auto-execute, high-risk escalate to human
 
+---
+
+# 对标 agentscope-java 的实现总结
+
+本项目的 **记忆系统** 和 **上下文压缩机制** 全面对标 [agentscope-java v2](https://java.agentscope.io/v2/zh/docs/harness/memory.html)，可以不用那么复杂，但核心功能都已完成。
+
+参考文档：
+- [二层记忆 + 三层机制](https://java.agentscope.io/v2/zh/docs/harness/memory.html)
+- [上下文压缩四策略](https://java.agentscope.io/v2/zh/docs/harness/compaction.html)
+
+## 一、二层记忆模型
+
+```
+对话上下文 → [压缩触发] → flush(重要事实) → memory/YYYY-MM-DD.md (Layer 1 每日账本)
+                                                       ↓ [consolidate (LLM 合并)]
+                                                 MEMORY.md (Layer 2 精选长期记忆)
+                                                       ↓ [auto-inject system prompt]
+                                                 Model Context
+```
+
+| 层 | 文件 | 谁写 | 谁读 | 特点 |
+|---|---|---|---|---|
+| **Layer 1 每日账本** | `memory/YYYY-MM-DD.md` | flush（压缩时提取） | memory_search 工具 | append-only，按天分文件 |
+| **Layer 2 精选记忆** | `MEMORY.md` | consolidate（LLM 合并） | 自动注入 system prompt | 去重后的稳定事实 |
+
+**实现位置**：
+- 工作区管理：`WorkspaceManager`（[readMemoryMd](file:///Users/a58/HarnessAgent/loopAgent/src/main/java/com/harness/agent/workspace/WorkspaceManager.java)、appendTodayDailyMemory、consolidateWithLLM、searchMemory）
+- 记忆工具：`MemorySearchTool` / `MemoryGetTool`（agent 主动查询 Layer 1）
+- 注入逻辑：`CompactionMemory.getMessages()` 自动把 MEMORY.md 作为 system 消息注入
+
+## 二、三层机制（对标 agentscope-java）
+
+| 机制 | 触发时机 | 实现方法 | 对应 agentscope-java |
+|---|---|---|---|
+| **1. 摘要压缩** | 推理前（消息数/token 超阈值） | `CompactionMemory.maybeCompress()` | CompactionMiddleware |
+| **2. 工具结果卸载** | 工具执行后（单条结果过大） | `CompactionMemory.evictOversizedToolResults()` | ToolResultEvictionMiddleware |
+| **3. 后台维护** | 定时（默认每天） | `MemoryMaintenance.runOnce()` | BackgroundMaintenanceTask |
+
+### 机制 1：摘要压缩（推理前）
+
+**触发条件**（两条线，任一满足即触发）：
+- `triggerMessages`：消息条数 > 阈值（默认 50）
+- `triggerTokens`：token 估算 > 阈值（默认 80_000，估算公式 `字符数 / 4`）
+
+**压缩流程**（[CompactionMemory.compact()](file:///Users/a58/HarnessAgent/loopAgent/src/main/java/com/harness/agent/memory/CompactionMemory.java)）：
+1. **truncateArgs 预处理**：不走 LLM，截断 prefix 中大工具入参到 `maxArgLength`（默认 2000 字符）
+2. **找安全裁剪点**：`findSafeCutoffPoint()` 保证不拆开 ASSISTANT(tool_calls) + TOOL(result) 消息对
+3. **flushBeforeCompact**：LLM 提取重要事实到 `memory/YYYY-MM-DD.md`（去重，已有内容不重复）
+4. **offloadBeforeCompact**：原始消息全文写到 `offload/conversation_*.md`，agent 可通过 read_file 重读
+5. **生成摘要**：用 `CompactionConfig.summaryPrompt`（结构化为 SESSION INTENT / SUMMARY / ARTIFACTS / NEXT STEPS 四节）
+6. **重建消息列表**：`[summaryMsg (USER 角色)] + preservedTail`
+
+**关键约束**：
+- 压缩只在推理前触发（对标 `CompactionMiddleware.onReasoning()`），此时上一轮的 tool_call + tool_result 配对完整
+- 摘要消息用 **USER 角色**（不是 SYSTEM），避免多条 system 消息
+- 摘要中引用 offload 文件路径，agent 想看全文自己 read_file
+
+### 机制 2：工具结果卸载（工具执行后）
+
+**触发条件**：
+- 工具结果长度 > `maxChars`（默认 80_000 字符 ≈ 20K tokens）
+- 工具未被排除（默认排除 read_file/write_file/edit_file/grep/glob/list/memory_*/session_*）
+
+**处理方式**（[evictToolResult()](file:///Users/a58/HarnessAgent/loopAgent/src/main/java/com/harness/agent/memory/CompactionMemory.java)）：
+1. 把完整结果写入 `offload/tool_<name>_<timestamp>.txt`
+2. 上下文中的结果替换为：首尾各 `previewChars`（默认 2000）字符 + offload 文件路径提示
+3. agent 想看完整结果时，自己用 read_file 读取 offload 路径
+
+**集成位置**：`HarnessReActAgent.streamEvents()` 在每轮工具执行后自动调用 `evictOversizedToolResults()`。
+
+### 机制 3：后台维护（定时）
+
+**三件事**（[MemoryMaintenance](file:///Users/a58/HarnessAgent/loopAgent/src/main/java/com/harness/agent/memory/MemoryMaintenance.java)）：
+1. **归档旧账本**：> 90 天的 `memory/YYYY-MM-DD.md` 移到 `memory/archive/`（不再被 memory_search 默认扫描）
+2. **清理旧 offload**：> 30 天的 `offload/*.md` 和 `offload/*.txt` 删除
+3. **合并账本**：当每日账本数 ≥ 7 时，触发 LLM 合并到 MEMORY.md（去重、分组）
+
+**使用方式**：
+```java
+// 一次性
+MemoryMaintenance.runOnce(workspace, model);
+
+// 定时（每天一次）
+MemoryMaintenance maintenance = new MemoryMaintenance(workspace, model);
+maintenance.startScheduled(24, TimeUnit.HOURS);
+```
+
+设计原则：不抛异常、幂等、daemon 线程不阻止 JVM 退出。
+
+## 三、上下文压缩四策略（对标 agentscope-java）
+
+[agentscope-java 文档](https://java.agentscope.io/v2/zh/docs/harness/compaction.html) 定义了四种压缩策略，本项目全部实现：
+
+| 策略 | 触发场景 | 实现 | 默认阈值 |
+|---|---|---|---|
+| **1. 对话摘要压缩** | 推理前，消息数/token 超阈值 | `CompactionMemory.maybeCompress()` | 50 条 / 80K tokens |
+| **2. 大工具结果卸载** | 工具执行后，单条结果过大 | `evictOversizedToolResults()` | 80K 字符 |
+| **3. 上下文溢出兜底** | LLM 返回 context_length_exceeded | `forceCompress()` + 重试一次 | 见 `doReasoningWithOverflowRecovery` |
+| **4. 预压缩参数截断** | 压缩前，截短大工具入参 | `truncateArgs()` | 25 条触发，截到 2000 字符 |
+
+### 策略 3：溢出兜底（recoverFromOverflow）
+
+当 LLM 返回 `context_length_exceeded` 错误时：
+
+```
+doReasoning() 抛 context_length_exceeded
+    ↓
+doReasoningWithOverflowRecovery 捕获
+    ↓
+调用 cm.forceCompress() 立即压缩一次（无视阈值）
+    ↓
+重试一次 doReasoning()
+```
+
+**实现**：[HarnessReActAgent.doReasoningWithOverflowRecovery()](file:///Users/a58/HarnessAgent/loopAgent/src/main/java/com/harness/agent/react/HarnessReActAgent.java)
+
+只重试一次，第二次仍失败则抛出异常终止循环。
+
+### 策略 4：预压缩参数截断（TruncateArgsConfig）
+
+在 LLM 摘要之前，先做一个 **不走 LLM 的纯字符串截断**：
+
+- 扫描 prefix（即将被摘要的部分）中的 `ToolUseContent.input`
+- 字符串值长度 > `maxArgLength`（默认 2000）时，截断为 `前 2000 字符 + "...(参数已截断)"`
+- tail 部分不动，保证推理上下文完整
+
+**目的**：write_file/edit_file 这类工具入参体量大但后期没人看，截断后大幅降低触发摘要的频率，几乎零成本。
+
+## 四、CompactionConfig API
+
+完全对标 agentscope-java 的 [CompactionConfig](file:///Users/a58/HarnessAgent/loopAgent/src/main/java/com/harness/agent/memory/CompactionConfig.java)：
+
+```java
+CompactionConfig.builder()
+    .triggerMessages(50)          // 消息数触发线（0=关闭）
+    .triggerTokens(80_000)        // token 触发线（0=关闭）
+    .keepMessages(20)             // 压缩后保留消息数
+    .keepTokens(0)                // 非 0 时按 token 预算从尾部算，覆盖 keepMessages
+    .summaryPrompt(DEFAULT_PROMPT) // 摘要 prompt（支持 {messages} 占位符）
+    .flushBeforeCompact(true)     // 压缩前 flush 到每日账本
+    .offloadBeforeCompact(true)   // 压缩前保存原始消息到 offload/
+    .truncateArgs(TruncateArgsConfig.builder()
+            .triggerMessages(25)
+            .keepMessages(20)
+            .maxArgLength(2_000)
+            .truncationText("...(参数已截断)")
+            .build())
+    .model(null)                  // 压缩专用模型（null=用 agent 主模型）
+    .build();
+```
+
+**默认值与 agentscope-java 一致**：
+- triggerMessages = 50
+- triggerTokens = 80_000
+- keepMessages = 20
+- maxArgLength = 2_000
+- eviction maxChars = 80_000
+- eviction previewChars = 2_000
+
+## 五、本次重构完成的工作
+
+### 1. 分包清晰化
+- ReAct 核心代码移到 `react/` 子包：[HarnessReActAgent](file:///Users/a58/HarnessAgent/loopAgent/src/main/java/com/harness/agent/react/HarnessReActAgent.java)
+- Loop Engine 保留在 `loop/` 子包
+- 记忆系统在 `memory/` 子包
+- 工作区在 `workspace/` 子包
+
+### 2. 全面改名 SimpleAgent → HarnessAgent
+所有类、包名、引用统一改名：
+- `SimpleReActAgent` → `HarnessReActAgent`
+- `SimpleChatModel` → `HarnessChatModel`
+- `SimpleMcpClient` → `McpClient`
+- `SimpleSkill` / `SimpleSkillBox` → `Skill` / `SkillBox`
+- `SimpleTool` → `Tool`
+- 包名 `com.simple.agent` → `com.harness.agent`
+
+### 3. 命令行测试类
+[ChatCli](file:///Users/a58/HarnessAgent/loopAgent/src/main/java/com/harness/agent/demo/ChatCli.java) 提供交互式聊天，每轮打印：
+- 请求 JSON（messages + tools）
+- 响应 JSON（assistant 消息）
+- 工具调用入参和结果
+- 流式文本增量
+
+### 4. 记忆系统对标 agentscope-java
+- 实现 **二层记忆模型**：每日账本 + MEMORY.md
+- 实现 **三层机制**：摘要压缩 + 工具结果卸载 + 后台维护
+- 新增 [CompactionConfig](file:///Users/a58/HarnessAgent/loopAgent/src/main/java/com/harness/agent/memory/CompactionConfig.java)（双触发线 + TruncateArgsConfig）
+- 新增 [ToolResultEvictionConfig](file:///Users/a58/HarnessAgent/loopAgent/src/main/java/com/harness/agent/memory/ToolResultEvictionConfig.java)
+- 新增 [MemoryMaintenance](file:///Users/a58/HarnessAgent/loopAgent/src/main/java/com/harness/agent/memory/MemoryMaintenance.java)（后台维护）
+
+### 5. 上下文压缩对标 agentscope-java
+实现 **四种压缩策略**：
+1. 对话摘要压缩（`maybeCompress`）
+2. 大工具结果卸载（`evictOversizedToolResults`）
+3. 上下文溢出兜底（`forceCompress` + 重试）
+4. 预压缩参数截断（`truncateArgs`）
+
+### 6. WorkspaceManager 增强
+- 新增 `offloadToolResult()` — 单条工具结果 offload
+- 新增 `archiveOldDailyMemories(days)` — 归档旧账本到 `memory/archive/`
+- 新增 `cleanOldOffloadFiles(days)` — 清理旧 offload 文件
+
 ## Key Design Decisions
 
 ### Compaction Safety (from agentscope-java)
@@ -277,40 +511,36 @@ Built-in patterns following Loop Engineering reference:
 - Compaction only triggers **before reasoning** (not during `addMessage`), ensuring tool_call + tool_result pairs are never split
 - `findSafeCutoffPoint()` prevents cutting inside ASSISTANT(tool_calls) + TOOL(result) pairs
 - Summary messages use **USER role** (not SYSTEM), avoiding multiple system messages
+- Token estimation uses simple `length / 4` (no tokenizer dependency), matching agentscope-java
 
 ### MCP Tool Safety (from agentscope-java)
 
 - MCP tools default `concurrencySafe=false` — the framework cannot know if the remote service has state
 - Unsafe tools execute serially, safe tools execute in parallel
 
-### Two-Layer Memory (from agentscope-java)
-
-- **Layer 1** (daily journal): `memory/YYYY-MM-DD.md` — append-only, written by flush
-- **Layer 2** (curated memory): `MEMORY.md` — merged by consolidate, auto-injected into system prompt
-- Model can access Layer 1 via `memory_search` tool, Layer 2 is always visible
-
 ## Project Structure
 
 ```
 loopAgent/
 ├── pom.xml
-├── loop-agent.properties.example    # Config template (copy to loop-agent.properties)
+├── loop-agent.properties.example    # Config template
 ├── .gitignore
-├── src/main/java/com/simple/agent/
-│   ├── SimpleReActAgent.java         # ReAct Agent core
-│   ├── SimpleChatModel.java          # LLM API client
-│   ├── SimpleTool.java              # Tool interface
-│   ├── LoopEngineDemo.java          # Loop Engine demo
-│   ├── SkillExecutionDemo.java      # Skill execution demo
-│   ├── message/                     # Message system
-│   ├── event/                       # Event system (Reactor Flux)
-│   ├── memory/                      # Memory system
-│   ├── skill/                       # Skill system
-│   ├── mcp/                         # MCP protocol
-│   ├── model/                       # Model factories & config
-│   ├── loop/                        # Loop Engine core
-│   ├── tool/                        # Built-in tools
-│   └── demo/                        # ReAct Agent demos
+├── src/main/java/com/harness/agent/
+│   ├── HarnessChatModel.java         # LLM API client
+│   ├── LoopEngineDemo.java
+│   ├── SkillExecutionDemo.java
+│   ├── react/                       # ReAct 核心层
+│   │   └── HarnessReActAgent.java
+│   ├── loop/                        # Loop Engine 核心层
+│   ├── memory/                      # 记忆 + 压缩（对标 agentscope-java）
+│   │   ├── CompactionConfig.java
+│   │   ├── CompactionMemory.java
+│   │   ├── ToolResultEvictionConfig.java
+│   │   └── MemoryMaintenance.java
+│   ├── workspace/                   # 工作区管理
+│   ├── message/ event/ skill/ mcp/
+│   ├── model/ tool/
+│   └── demo/                        # 含 ChatCli（交互式 CLI）
 └── src/main/resources/
     └── logback.xml
 ```
@@ -329,6 +559,8 @@ loopAgent/
 
 - [Loop Engineering](https://github.com/cobusgreyling/loop-engineering) — Canonical reference by Cobus Greyling
 - [Loop Engineering Essay](https://addyo.substack.com/p/loop-engineering) — Addy Osmani's essay
+- [agentscope-java v2 — Memory](https://java.agentscope.io/v2/zh/docs/harness/memory.html) — 二层记忆 + 三层机制参考
+- [agentscope-java v2 — Compaction](https://java.agentscope.io/v2/zh/docs/harness/compaction.html) — 上下文压缩四策略参考
 - [agentscope-java](https://github.com/agentscope-java/agentscope-java) — Inspiration for core abstractions
 
 ## License
