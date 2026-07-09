@@ -86,6 +86,27 @@ public class SummaryMemory implements Memory {
         summary.set("");
     }
 
+    /**
+     * 从持久化状态恢复消息。
+     */
+    public void restoreFrom(List<Message> savedMessages, String savedSummary) {
+        messages.clear();
+        if (savedMessages != null) {
+            messages.addAll(savedMessages);
+        }
+        summary.set(savedSummary != null ? savedSummary : "");
+    }
+
+    /** 导出当前消息列表（用于持久化）。 */
+    public List<Message> exportMessages() {
+        return new ArrayList<>(messages);
+    }
+
+    /** 获取当前摘要内容。 */
+    public String getSummary() {
+        return summary.get();
+    }
+
     @Override
     public int size() {
         return messages.size() + (summary.get().isEmpty() ? 0 : 1);

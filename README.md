@@ -34,8 +34,16 @@ loopAgent/
 │   └── SkillExecutionDemo              — 技能执行演示
 │
 ├── com.harness.agent.react             (ReAct 核心层)
-│   └── HarnessReActAgent               — ReAct 循环：Reasoning → Acting → Iteration
+│   └── HarnessReActAgent               — 无状态引擎：Reasoning → Acting → Iteration
+│                                          call(RuntimeContext) 多会话路由
 │                                          含溢出兜底 + 工具结果卸载钩子
+│
+├── com.harness.agent.state             (会话状态层，对标 agentscope-java AgentState)
+│   ├── AgentState                       — per-session 状态（messages + summary）
+│   ├── AgentStateStore                  — 持久化接口（load/save/delete）
+│   ├── JsonFileAgentStateStore          — 文件落盘存储（默认）
+│   ├── InMemoryAgentStateStore          — 内存存储（测试用）
+│   └── RuntimeContext                   — per-call 元数据（userId + sessionId）
 │
 ├── com.harness.agent.loop              (Loop Engine 层)
 │   ├── LoopEngine                       — 核心引擎，编排所有原语
@@ -212,12 +220,43 @@ CompactionMemory memory = new CompactionMemory(model, config, workspace,
 
 HarnessReActAgent agent = HarnessReActAgent.builder()
         .model(model)
-        .memory(memory)
         .workspace(workspace)            // 自动注入 AGENTS.md + MEMORY.md
         .maxIters(15)
         .tool(new MemorySearchTool(workspace))
         .tool(new MemoryGetTool(workspace))
         .build();
+```
+
+### Multi-Session with AgentState (对标 agentscope-java)
+
+```java
+HarnessChatModel model = new ModelConfig().createModel();
+
+// 创建 agent（无状态引擎，可服务多个用户/会话）
+HarnessReActAgent agent = HarnessReActAgent.builder()
+        .model(model)
+        .systemPrompt("你是一个有用的助手")
+        .maxIters(15)
+        .stateStore(new JsonFileAgentStateStore("my-agent"))  // 状态落盘到 ~/.harness-agent/state/my-agent/
+        .build();
+
+// 默认 session
+String result = agent.run("你好");
+
+// 多用户多 session — 同一个 agent 实例同时服务多个会话
+RuntimeContext alice = RuntimeContext.builder()
+        .userId("alice").sessionId("chat-1").build();
+RuntimeContext bob = RuntimeContext.builder()
+        .userId("bob").sessionId("chat-2").build();
+
+// 两个会话的状态完全隔离，各自有独立的对话历史和压缩上下文
+String r1 = agent.run("你好", alice);   // Alice 的 session
+String r2 = agent.run("Hello", bob);    // Bob 的 session
+// Alice 的上下文继续
+String r3 = agent.run("还记得我吗？", alice);  // 能记住第一次对话
+
+// 清空指定 session
+agent.clearContext("alice", "chat-1");
 ```
 
 ### Loop Engine — Daily Triage
@@ -504,6 +543,39 @@ CompactionConfig.builder()
 - 新增 `archiveOldDailyMemories(days)` — 归档旧账本到 `memory/archive/`
 - 新增 `cleanOldOffloadFiles(days)` — 清理旧 offload 文件
 
+### 7. 上下文与 AgentState（对标 agentscope-java）
+
+**核心设计**：Agent 本身是**无状态引擎**，只持有不可变配置（model、tools、system prompt），
+所有 per-session 的可变数据都放在 `AgentState` 里，以 (userId, sessionId) 为索引。
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│ HarnessReActAgent (无状态引擎)                                  │
+│ 不可变配置: model, systemPrompt, toolkit, maxIters             │
+│                                                              │
+│ ┌─ sessionCache + stateStore ─────────────────────────────┐  │
+│ │ ("alice","chat-1") → AgentState ← call("你好", alice)   │  │
+│ │ ("bob","chat-2")   → AgentState ← call("Hello", bob)    │  │
+│ └────────────────────────────────────────────────────────┘  │
+│                                                              │
+│ 每次 call 入口：load → createMemory → 循环 → extract → save   │
+└──────────────────────────────────────────────────────────────┘
+```
+
+**新增组件**：
+- [AgentState](file:///Users/a58/HarnessAgent/loopAgent/src/main/java/com/harness/agent/state/AgentState.java) — per-session 状态（messages + summary + metadata）
+- [AgentStateStore](file:///Users/a58/HarnessAgent/loopAgent/src/main/java/com/harness/agent/state/AgentStateStore.java) — 持久化接口（load/save/delete）
+- [JsonFileAgentStateStore](file:///Users/a58/HarnessAgent/loopAgent/src/main/java/com/harness/agent/state/JsonFileAgentStateStore.java) — 文件落盘存储（默认，`~/.harness-agent/state/`）
+- [InMemoryAgentStateStore](file:///Users/a58/HarnessAgent/loopAgent/src/main/java/com/harness/agent/state/InMemoryAgentStateStore.java) — 内存存储（测试用）
+- [RuntimeContext](file:///Users/a58/HarnessAgent/loopAgent/src/main/java/com/harness/agent/state/RuntimeContext.java) — per-call 元数据（userId + sessionId + extra 属性）
+
+**关键特性**：
+- 一个 agent 实例可同时服务多个用户和会话 — 每次 call() 传入不同的 `RuntimeContext` 即可路由
+- 状态持久化完全自动化 — call 入口加载，call 出口保存，进程退出后状态不丢失
+- 同 session 串行（缓存保证），不同 session 并行
+- 向后兼容：`agent.run("你好")` 使用默认 session，无需显式传入 RuntimeContext
+- 默认 stateStore 为 `JsonFileAgentStateStore`（文件落盘），不设置也能直接用
+
 ## Key Design Decisions
 
 ### Compaction Safety (from agentscope-java)
@@ -537,9 +609,19 @@ loopAgent/
 │   │   ├── CompactionMemory.java
 │   │   ├── ToolResultEvictionConfig.java
 │   │   └── MemoryMaintenance.java
+│   ├── state/                       # 会话状态层（对标 agentscope-java AgentState）
+│   │   ├── AgentState.java
+│   │   ├── AgentStateStore.java
+│   │   ├── JsonFileAgentStateStore.java
+│   │   ├── InMemoryAgentStateStore.java
+│   │   └── RuntimeContext.java
 │   ├── workspace/                   # 工作区管理
-│   ├── message/ event/ skill/ mcp/
-│   ├── model/ tool/
+│   ├── message/                     # 消息系统
+│   ├── event/                       # 事件系统（Reactor Flux）
+│   ├── skill/                       # 技能系统
+│   ├── mcp/                         # MCP 协议
+│   ├── model/                       # 模型工厂 + 配置
+│   ├── tool/                        # 内置工具
 │   └── demo/                        # 含 ChatCli（交互式 CLI）
 └── src/main/resources/
     └── logback.xml

@@ -169,6 +169,28 @@ public class CompactionMemory implements Memory {
         forceTriggerCount = 0;
     }
 
+    /**
+     * 从持久化状态恢复记忆内容。
+     * <p>
+     * 用于 AgentState 反序列化后重建 Memory 实例。
+     */
+    public void restoreFrom(List<Message> savedMessages, String savedSummary) {
+        clear();
+        if (savedMessages != null) {
+            messages.addAll(savedMessages);
+        }
+        if (savedSummary != null && !savedSummary.isEmpty()) {
+            summaryMessage.set(Message.user(savedSummary));
+        }
+    }
+
+    /**
+     * 导出当前消息列表（用于持久化）。
+     */
+    public List<Message> exportMessages() {
+        return new ArrayList<>(messages);
+    }
+
     @Override
     public int size() {
         return messages.size() + (summaryMessage.get() != null ? 1 : 0);

@@ -43,6 +43,32 @@ public class InMemoryMemory implements Memory {
         messages.clear();
     }
 
+    /**
+     * 从持久化状态恢复消息。
+     * <p>
+     * 用于 AgentState 反序列化后重建 Memory 实例。
+     */
+    public void restoreFrom(List<Message> savedMessages) {
+        messages.clear();
+        if (savedMessages != null) {
+            messages.addAll(savedMessages);
+        }
+    }
+
+    /**
+     * 导出当前消息列表（用于持久化）。
+     */
+    public List<Message> exportMessages() {
+        return new ArrayList<>(messages);
+    }
+
+    /**
+     * 获取摘要（InMemoryMemory 无摘要，始终返回空字符串）。
+     */
+    public String getSummary() {
+        return "";
+    }
+
     @Override
     public int size() {
         return messages.size();
